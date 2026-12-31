@@ -5,6 +5,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from .timeline import Timeline
+
 WORD = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
 LAUGH = re.compile(
     r"(?:[хxh][аaеe]|[аa][хxh]){2,}|\){3,}|[😂🤣]|\b(?:лол|кек|lol|ахах|хах)\b"
@@ -24,19 +26,19 @@ SAD = re.compile(
 BRIEF = re.compile(
     r"(?:ок(?:ей)?|ok(?:ay)?|ага|угу|ясно|понял[а]?|да|нет|ладно|хорошо)[.!… )]*"
 )
-RITUALS = {
-    "ты где": "Навигатор года",
-    "ты дома": "Домашний радар",
-    "доброе утро": "Будильник на двоих",
-    "что делаешь": "Отдел контроля занятости",
-    "я выхожу": "Самый длинный путь от двери до двери",
-    "скинь": "Облачное хранилище на двоих",
-    "сейчас": "Единица времени без срока давности",
-    "пять минут": "Самый гибкий отрезок времени",
-    "давай": "Комитет великих планов",
-    "скучаю": "Объятия на расстоянии",
-    "люблю": "Самое тёплое слово года",
-}
+RITUALS = (
+    "ты где",
+    "ты дома",
+    "доброе утро",
+    "что делаешь",
+    "я выхожу",
+    "скинь",
+    "сейчас",
+    "пять минут",
+    "давай",
+    "скучаю",
+    "люблю",
+)
 PHRASE = re.compile(r"\b(?:" + "|".join(RITUALS) + r")\b")
 
 
@@ -76,6 +78,8 @@ class Event:
 @dataclass
 class Recap:
     until: date
+    since: date | None = None
+    timeline: Timeline | None = None
     people: tuple[Person, Person] = field(default_factory=lambda: (Person(), Person()))
     daily: Counter[date] = field(default_factory=Counter)
     hours: Counter[int] = field(default_factory=Counter)
@@ -133,6 +137,8 @@ class Recap:
         warm = bool(WARM.search(text))
         care = bool(CARE.search(text))
         sad = bool(SAD.search(text))
+        if self.timeline is not None:
+            self.timeline.add(when, who, text, message, care=care, laugh=laugh)
         p.warmth += warm
         p.care += care
         p.sad += sad

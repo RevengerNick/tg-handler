@@ -7,7 +7,7 @@ from datetime import date
 from pyrogram import raw
 from pyrogram.types import InputRichMessage
 
-from .metrics import RITUALS, Recap
+from .metrics import Recap
 
 MONTHS = [
     "января",
@@ -59,11 +59,22 @@ def messages(n: int) -> str:
 
 
 def day_label(day: date) -> str:
-    return f"{day.day} {MONTHS[day.month - 1]}"
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def date_span(start: date, end: date) -> str:
+    return f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
 
 
 def name(value: str | None, fallback: str) -> str:
     return " ".join((value or "").split())[:18] or fallback
+
+
+def distinguish(names: tuple[str, str]) -> tuple[str, str]:
+    left, right = names
+    if left.casefold() == right.casefold():
+        return left + " (1)", right + " (2)"
+    return names
 
 
 def duration(seconds: int) -> str:
@@ -77,9 +88,10 @@ def duration(seconds: int) -> str:
 @dataclass(frozen=True)
 class Section:
     heading: str
-    fact: str
+    fact: str = ""
     aside: str = ""
-    rows: tuple[tuple[str, str, str], ...] = ()
+    rows: tuple[tuple[str, ...], ...] = ()
+    columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,14 +100,27 @@ class Report:
     names: tuple[str, str]
     sections: tuple[Section, ...]
 
+    def pages(self, limit: int):
+        """Keep whole tables together, including in Telegram's shorter plain mode."""
+        page = []
+        for section in self.sections:
+            candidate = Report(self.title, self.names, (*page, section))
+            if page and len(candidate.plain().encode("utf-16-le")) // 2 > limit:
+                yield Report(self.title, self.names, tuple(page))
+                page = []
+            page.append(section)
+        if page:
+            yield Report(self.title, self.names, tuple(page))
+
     def plain(self) -> str:
         lines = [self.title, " + ".join(self.names)]
         for section in self.sections:
-            lines.extend(("", section.heading, section.fact))
-            for metric, left, right in section.rows:
-                lines.append(
-                    f"{metric}: {self.names[0]} {left}, {self.names[1]} {right}"
-                )
+            lines.extend(("", section.heading))
+            if section.fact:
+                lines.append(section.fact)
+            if section.rows:
+                lines.append(" / ".join(section.columns or ("Показатель", *self.names)))
+                lines.extend(" / ".join(row) for row in section.rows)
             if section.aside:
                 lines.append(section.aside)
         return "\n".join(lines)
@@ -109,10 +134,12 @@ class Report:
         ]
         for section in self.sections:
             blocks.append(t.PageBlockSubheader(text=plain(text=section.heading)))
-            blocks.append(t.PageBlockParagraph(text=plain(text=section.fact)))
+            if section.fact:
+                blocks.append(t.PageBlockParagraph(text=plain(text=section.fact)))
             if section.rows:
                 rows = []
-                for index, row in enumerate((("", *self.names), *section.rows)):
+                headers = section.columns or ("", *self.names)
+                for index, row in enumerate((headers, *section.rows)):
                     rows.append(
                         t.PageTableRow(
                             cells=[
@@ -136,134 +163,80 @@ class Report:
 
 
 def build_report(data: Recap, names: tuple[str, str]) -> Report:
+    names = distinguish(names)
     a, b = data.people
-    if names[0].casefold() == names[1].casefold():
-        names = (names[0] + " (1)", names[1] + " (2)")
-    days = (data.until - date(data.until.year, 1, 1)).days + 1
+    start = data.since or date(data.until.year, 1, 1)
+    days = (data.until - start).days + 1
     peak = max(data.daily, key=data.daily.get)
     months = Counter()
     for day, amount in data.daily.items():
-        months[day.month] += amount
+        months[day.replace(day=1)] += amount
     month, volume = months.most_common(1)[0]
     hour = max(data.hours, key=data.hours.get)
     first = Counter(data.first.values())
-    night = a.nights + b.nights
-    encore = a.encore + b.encore
-    sleep = a.goodnight + b.goodnight
-    laughs = a.laughs + b.laughs
-    warm = a.warmth + b.warmth
-    care = a.care + b.care
-    sad = a.sad + b.sad
+    title = (
+        f"Наш {start.year} в переписке"
+        if start == date(data.until.year, 1, 1)
+        else "Переписка за период"
+    )
+    phrase_counts = ", ".join(
+        f"«{p}» ({number(n)})" for p, n in data.phrases.most_common(3)
+    )
 
     def row(label: str, left: int, right: int) -> tuple[str, str, str]:
         return label, number(left), number(right)
 
-    def leader(left: int, right: int) -> str:
-        return names[0] if left > right else names[1]
-
-    ritual = ""
-    if data.phrases:
-        phrase, uses = data.phrases.most_common(1)[0]
-        if uses >= 2:
-            ritual = f"«{phrase}» встречается {count(uses, 'раз раза раз')}. {RITUALS[phrase]}."
+    silence = f"Самая долгая пауза: {duration(int(data.pause.total_seconds()))}."
     if data.returned:
-        silence = (
-            f"Дольше всего вы молчали {duration(int(data.pause.total_seconds()))}. "
-            f"Первое сообщение после паузы: {day_label(data.returned.when.date())}, "
-            f"{names[data.returned.who]}."
-        )
-    else:
-        silence = "Пока мало сообщений, чтобы посчитать паузы."
+        silence += f" Первое сообщение после неё: {day_label(data.returned.when.date())}, {names[data.returned.who]}."
 
     return Report(
-        f"Наш {data.until.year} в переписке",
+        title,
         names,
         (
             Section(
-                "Чат почти без выходных"
-                if len(data.daily) >= days * 0.9
-                else "Сколько мы наговорили",
-                f"С 1 января по {day_label(data.until)} вы отправили {messages(data.total)}. "
-                f"Дней с перепиской: {len(data.daily)} из {days}.",
+                "Сообщения по авторам",
+                f"{date_span(start, data.until)}. Всего {messages(data.total)}. Дней с перепиской: {len(data.daily)} из {days}.",
                 rows=(
                     row("Сообщений", a.messages, b.messages),
                     row("Слов", a.words, b.words),
-                    row("Первых сообщений за день", first[0], first[1]),
+                    row("Первых за день", first[0], first[1]),
                 ),
             ),
             Section(
-                f"{MONTH_NAMES[month - 1]} в ударе",
-                f"Самый разговорчивый месяц: {messages(volume)}. "
-                f"Рекорд за сутки: {messages(data.daily[peak])} ({day_label(peak)}).",
-                ritual or ("Планёрка затянулась." if data.daily[peak] >= 100 else ""),
+                "Пики активности",
+                f"{MONTH_NAMES[month.month - 1]} {month.year}: {messages(volume)}. Максимум за сутки: {messages(data.daily[peak])} ({day_label(peak)}).",
+                f"Частые фразы из словаря: {phrase_counts}." if phrase_counts else "",
             ),
             Section(
-                "Кто тут не спит?",
-                f"Самый шумный час по Ташкенту: с {hour:02d}:00 до {hour:02d}:59. "
-                f"С полуночи до шести утра написали {messages(night)}.",
-                f"За ночную смену отвечает {leader(a.nights, b.nights)}."
-                if a.nights != b.nights
-                else (
-                    "Ночную смену поделили поровну." if night else "Подушки победили."
-                ),
+                "Ночные сообщения",
+                f"Больше всего сообщений с {hour:02d}:00 до {hour:02d}:59 по Ташкенту. С полуночи до шести утра: {number(a.nights + b.nights)}.",
             ),
             Section(
-                "Ладно, я спать",
-                f"Вы прощались на ночь {count(sleep, 'раз раза раз')}. "
-                f"Из них {count(encore, 'раз раза раз')} автор снова писал в течение получаса."
-                if sleep
-                else "Фраз «я спать» и «спокойной ночи» за этот период не нашлось.",
-                f"Режиссёр сцен после титров: {leader(a.encore, b.encore)}."
-                if a.encore != b.encore
-                else ("У сна вышла сцена после титров." if encore else ""),
+                "«Я спать»",
+                f"Сообщений про отход ко сну: {number(a.goodnight + b.goodnight)}. В течение получаса тот же автор писал снова {count(a.encore + b.encore, 'раз раза раз')}.",
             ),
             Section(
-                "Мысль по частям",
-                (
-                    f"Рекорд одного автора: {messages(max(a.burst, b.burst))} подряд с паузами до двух минут. "
-                    if max(a.burst, b.burst) > 1
-                    else "Никто не отправил даже два сообщения подряд за две минуты. "
-                )
-                + f"Самый длинный текст: {count(max(a.longest, b.longest), 'слово слова слов')}.",
-                f"Премия «Можно было одним»: {leader(a.burst, b.burst)}."
-                if max(a.burst, b.burst) >= 4 and a.burst != b.burst
-                else "",
+                "Сообщения подряд",
+                f"Максимум от одного автора с паузами до двух минут: {max(a.burst, b.burst)}. Самый длинный текст: {count(max(a.longest, b.longest), 'слово слова слов')}.",
             ),
             Section(
-                "Роман и рецензия",
-                f"За пять минут после текста от 30 слов прилетало «ок», «угу» или что-то столь же ёмкое. Таких рецензий: {number(data.terse_reply)}."
-                if data.terse_reply
-                else "Ни одной рецензии в духе «ок» за пять минут после текста от 30 слов.",
-                "Издательство благодарит за развёрнутую рецензию."
-                if data.terse_reply
-                else "",
-                (
+                "Короткие ответы",
+                f"Ответов вроде «ок» или «угу» за пять минут после текста от 30 слов: {number(data.terse_reply)}.",
+                rows=(
                     row("Со знаком «?»", a.questions, b.questions),
                     row("В духе «ок»", a.brief, b.brief),
                     row("Ответов за 10 с", a.fast, b.fast),
                 ),
             ),
             Section(
-                "Смех передаётся по сети",
-                f"Сообщений с «ахаха», «)))» или смеющимися эмодзи: {number(laughs)}. "
-                + (
-                    f"За пять минут смех подхватывали {count(data.double_laugh, 'раз раза раз')}."
-                    if data.double_laugh
-                    else "Синхронного смеха в пределах пяти минут не нашлось."
-                ),
-                f"Главный поставщик «ахаха»: {leader(a.laughs, b.laughs)}."
-                if a.laughs != b.laughs
-                else ("Смех за кадром записали сами." if data.double_laugh else ""),
+                "Смех в переписке",
+                f"Сообщений с «ахаха», «)))» или смеющимися эмодзи: {number(a.laughs + b.laughs)}. Пар подряд от разных авторов за пять минут: {number(data.double_laugh)}.",
             ),
             Section(
-                "Радио на двоих",
-                f"Голосовые заняли {duration(a.seconds + b.seconds)}."
-                if a.voice + b.voice
-                else "За весь период вы обошлись без голосовых.",
-                f"Дольше всех у микрофона: {leader(a.seconds, b.seconds)} ({duration(max(a.seconds, b.seconds))})."
-                if a.seconds != b.seconds
-                else "",
-                (
+                "Голосовые и медиа",
+                f"Длительность голосовых: {duration(a.seconds + b.seconds)}.",
+                rows=(
                     row("Голосовых", a.voice, b.voice),
                     row("Кружков", a.circles, b.circles),
                     row("Фото", a.photos, b.photos),
@@ -271,21 +244,14 @@ def build_report(data: Recap, names: tuple[str, str]) -> Report:
                 ),
             ),
             Section(
-                "Когда стало тихо",
+                "Паузы и ответы",
                 silence,
-                f"После «нет сил», грустного эмодзи или похожей фразы тёплый ответ прилетал за полчаса {count(data.support, 'раз раза раз')}."
-                if data.support
-                else f"Сообщений с «нет сил», «мне грустно», похожими фразами или грустными эмодзи: {number(sad)}."
-                if sad
-                else "",
+                f"Сообщений с «нет сил», «мне грустно», похожими фразами или эмодзи: {number(a.sad + b.sad)}. Из них с ответом из словаря заботы и благодарности за полчаса: {number(data.support)}.",
             ),
             Section(
-                "Хорошо, что ты здесь",
-                f"Дней, когда писали оба: {len(data.both)}. "
-                f"Самая длинная серия: {count(data.streak(), 'день дня дней')} подряд. "
-                f"Сообщений вроде «ты дома?» или «я рядом»: {number(care)}. "
-                f"С благодарностью, нежными словами или сердечками: {number(warm)}.",
-                "Иногда «ты поел?» звучит как «я тебя люблю»." if care else "",
+                "Дни на связи",
+                f"Дней, когда писали оба: {len(data.both)}. Самая длинная серия с сообщениями: {count(data.streak(), 'день дня дней')}. "
+                f"Сообщений вроде «ты дома?» или «я рядом»: {number(a.care + b.care)}. С благодарностью, ласковыми словами или сердечками: {number(a.warmth + b.warmth)}.",
             ),
         ),
     )

@@ -6,6 +6,7 @@ replace them.
 
 | Component | Use | License / source |
 |---|---|---|
+| emoji 2.15.0 | Unicode emoji sequences in chat reports | BSD-3-Clause — https://github.com/carpedm20/emoji |
 | PyrogramMod 2.4.1 | Telegram MTProto client and Rich Messages | LGPL-3.0-or-later — https://github.com/PyrogramMod/PyrogramMod |
 | aiogram 3.31.0 | Companion Bot API control plane | MIT — https://github.com/aiogram/aiogram |
 | google-genai 2.23.0 | Gemini API SDK | Apache-2.0 — https://github.com/googleapis/python-genai |

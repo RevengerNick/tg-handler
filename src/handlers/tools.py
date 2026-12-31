@@ -80,6 +80,11 @@ async def recap_handler(client, message):
     await send_recap(client, message, message.text.split()[1:])
 
 
+@Client.on_message(filters.me & filters.text & filters.command(["динамика"], prefixes="."))
+async def trends_handler(client, message):
+    await send_recap(client, message, message.text.split()[1:], trends=True)
+
+
 @Client.on_message(filters.command(["stat", "стат", "анализ"], prefixes=".") & AccessFilter)
 async def stats_handler(client, message):
     args = message.text.split()

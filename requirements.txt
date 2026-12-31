@@ -1,5 +1,6 @@
 # Direct runtime dependencies. Versions are pinned for reproducible local and Docker builds.
 PyrogramMod==2.4.1
+emoji==2.15.0
 # TgCrypto is optional. Pyrogram works without it, which keeps ARM/Raspberry Pi
 # installation reliable; see requirements-accelerated.txt for the opt-in extra.
 google-genai==2.23.0

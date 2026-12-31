@@ -3,37 +3,56 @@ import logging
 import re
 import time
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from pyrogram import Client, enums, types
 from pyrogram.errors import BadRequest, FloodWait, Forbidden, NotAcceptable, RPCError
 
 from .metrics import Recap
+from .period import DAY, Period
 from .report import Report, build_report, name
+from .timeline import Timeline
+from .trends import build_trends
 
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo("Asia/Tashkent")
 _busy: set[int] = set()
-_TITLE = re.compile(r"Наш \d{4} в переписке(?:\n|$)")
+_TITLE = re.compile(
+    r"(?:Наш \d{4} в переписке|Переписка за период|Динамика переписки)(?:\n|$)"
+)
 
 
 def is_recap(msg: types.Message) -> bool:
     if msg.rich_message and msg.rich_message.blocks:
         title = msg.rich_message.blocks[0].text
         return bool(title and _TITLE.match(title.plain_text or ""))
-    return bool(msg.text and _TITLE.match(msg.text) and "Радио на двоих" in msg.text)
+    if not msg.text or not _TITLE.match(msg.text):
+        return False
+    lines = msg.text.split("\n", 2)
+    return "Радио на двоих" in msg.text or (len(lines) > 1 and " + " in lines[1])
 
 
 async def scan(
-    client: Client, command: types.Message, year: int, now: datetime
+    client: Client,
+    command: types.Message,
+    period: Period | int,
+    now: datetime,
+    *,
+    trends: bool = False,
 ) -> Recap:
-    start = datetime(year, 1, 1, tzinfo=LOCAL)
-    end = datetime(year + 1, 1, 1, tzinfo=LOCAL)
-    data = Recap(now.date() if year == now.year else date(year, 12, 31))
+    if isinstance(period, int):
+        period = Period.parse([str(period)], now.date())
+    end = datetime.combine(period.end + DAY, datetime.min.time(), tzinfo=LOCAL)
+    data = Recap(
+        period.end, since=period.start, timeline=Timeline() if trends else None
+    )
     authors = {client.me.id: 0, command.chat.id: 1}
     last_progress = time.monotonic()
-    cursor = {"offset_date": end} if year < now.year else {"offset_id": command.id}
+    cursor = (
+        {"offset_date": end} if period.end < now.date() else {"offset_id": command.id}
+    )
+    retries = 0
 
     while True:
         try:
@@ -43,7 +62,7 @@ async def scan(
                 if not msg.date:
                     continue
                 when = msg.date.astimezone(LOCAL)
-                if when < start:
+                if period.start and when.date() < period.start:
                     return data
                 if when >= end or msg.id == command.id or msg.service or msg.empty:
                     continue
@@ -52,80 +71,92 @@ async def scan(
                 if is_recap(msg):
                     continue
                 data.add(authors[msg.from_user.id], when, msg)
+                if period.start is None:
+                    data.since = when.date()
+                retries = 0
                 if time.monotonic() - last_progress >= 15:
                     last_progress = time.monotonic()
                     with suppress(RPCError):
                         await command.edit(
-                            f"Считаю итоги за {year} год. Сообщений: {data.total}"
+                            f"Обработано сообщений: {data.total}. Дошёл до {when:%d.%m.%Y}."
                         )
             return data
         except FloodWait as error:
-            if error.value > 120:
+            retries += 1
+            if error.value > 120 or retries > 3:
                 raise
             await asyncio.sleep(error.value + 1)
 
 
 async def deliver(client: Client, command: types.Message, report: Report) -> None:
-    try:
-        await client.send_rich_message(command.chat.id, report.rich())
-    except (BadRequest, Forbidden, NotAcceptable) as error:
-        logger.info("Recap sent as text after %s", type(error).__name__)
-        await command.edit(
-            report.plain(),
-            parse_mode=enums.ParseMode.DISABLED,
-            disable_web_page_preview=True,
-        )
-    else:
-        with suppress(RPCError, OSError):
-            await command.delete()
+    for page in report.pages(30000):
+        try:
+            await client.send_rich_message(command.chat.id, page.rich())
+        except (BadRequest, Forbidden, NotAcceptable) as error:
+            logger.info("Using plain recap after %s", type(error).__name__)
+            parts = list(page.pages(4000))
+            options = {
+                "parse_mode": enums.ParseMode.DISABLED,
+                "disable_web_page_preview": True,
+            }
+            if len(parts) == 1 and page == report:
+                await command.edit(page.plain(), **options)
+                return
+            for part in parts:
+                await client.send_message(command.chat.id, part.plain(), **options)
+    with suppress(RPCError, OSError):
+        await command.delete()
 
 
-async def send_recap(client: Client, command: types.Message, args: list[str]) -> None:
+async def send_recap(
+    client: Client, command: types.Message, args: list[str], *, trends: bool = False
+) -> None:
     if not command.from_user or command.from_user.id != client.me.id:
         return
     chat = command.chat
+    action = ".динамика" if trends else ".итоги"
     if chat.type != enums.ChatType.PRIVATE or chat.id == client.me.id:
-        await command.edit("Откройте личную переписку с человеком и напишите .итоги")
+        await command.edit(f"Откройте личную переписку с человеком и напишите {action}")
+        return
+    now = datetime.now(LOCAL)
+    try:
+        period = Period.parse(args, now.date())
+    except ValueError:
+        await command.edit(
+            f"Проверьте период. Примеры: {action} {now.year - 1}, {action} 180д, "
+            f"{action} 01.01.2024 31.12.2024 или {action} всё."
+        )
         return
 
-    now = datetime.now(LOCAL)
-    year = now.year
-    if args:
-        if (
-            len(args) != 1
-            or len(args[0]) != 4
-            or not args[0].isdecimal()
-            or not 2013 <= int(args[0]) <= now.year
-        ):
-            await command.edit(
-                f"Укажите год с 2013 по {now.year}. Например, .итоги {now.year - 1}"
-            )
-            return
-        year = int(args[0])
-
     if client.me.id in _busy:
-        await command.edit("Уже считаю итоги. Дождитесь первого отчёта.")
+        await command.edit("Уже считаю статистику. Дождитесь первого отчёта.")
         return
     _busy.add(client.me.id)
     try:
-        await command.edit(f"Считаю итоги переписки за {year} год…")
-        data = await scan(client, command, year, now)
+        await command.edit("Считаю статистику переписки…")
+        data = await scan(client, command, period, now, trends=trends)
         if not all(p.messages for p in data.people):
-            await command.edit(f"За {year} год нужны сообщения от обоих собеседников.")
+            await command.edit(
+                "За выбранный период нужны сообщения от обоих собеседников."
+            )
             return
         names = (
             name(client.me.first_name, "Автор"),
             name(chat.first_name, "Собеседник"),
         )
-        await deliver(client, command, build_report(data, names))
+        builder = build_trends if trends else build_report
+        report = await asyncio.to_thread(builder, data, names)
+        await deliver(client, command, report)
     except FloodWait as error:
         with suppress(RPCError):
             await command.edit(
-                f"Telegram просит подождать {error.value} с. Повторите .итоги позже."
+                f"Telegram просит подождать {error.value} с. Повторите {action} позже."
             )
     except (RPCError, OSError, ValueError) as error:
         logger.warning("Recap failed: %s", type(error).__name__)
         with suppress(RPCError):
-            await command.edit("Не удалось собрать итоги. Повторите команду позже.")
+            await command.edit(
+                "Не удалось собрать статистику. Повторите команду позже."
+            )
     finally:
         _busy.discard(client.me.id)
