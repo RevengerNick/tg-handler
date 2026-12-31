@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pyrogram import Client, enums, types
 from pyrogram.errors import BadRequest, FloodWait, Forbidden, NotAcceptable, RPCError
 
+from .compact import build_compact
 from .metrics import Recap
 from .period import DAY, Period
 from .report import Report, build_report, name
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo("Asia/Tashkent")
 _busy: set[int] = set()
 _TITLE = re.compile(
-    r"(?:Наш \d{4} в переписке|Переписка за период|Динамика переписки)(?:\n|$)"
+    r"(?:Наш \d{4} в переписке|Переписка за период|Наша переписка|Динамика переписки)(?:\n|$)"
 )
+_SUBTITLE = re.compile(r"\d{2}\.\d{2}\.\d{4}|\d[\d ]* сообщени[еяй] за ")
 
 
 def is_recap(msg: types.Message) -> bool:
@@ -30,7 +32,9 @@ def is_recap(msg: types.Message) -> bool:
     if not msg.text or not _TITLE.match(msg.text):
         return False
     lines = msg.text.split("\n", 2)
-    return "Радио на двоих" in msg.text or (len(lines) > 1 and " + " in lines[1])
+    if "Радио на двоих" in msg.text:
+        return True
+    return len(lines) > 1 and (" + " in lines[1] or bool(_SUBTITLE.match(lines[1])))
 
 
 async def scan(
@@ -104,10 +108,14 @@ async def deliver(client: Client, command: types.Message, report: Report) -> Non
                 "disable_web_page_preview": True,
             }
             if len(parts) == 1 and page == report:
-                await command.edit(page.plain(), **options)
+                body, entities = page.fallback()
+                await command.edit(body, entities=entities or None, **options)
                 return
             for part in parts:
-                await client.send_message(command.chat.id, part.plain(), **options)
+                body, entities = part.fallback()
+                await client.send_message(
+                    command.chat.id, body, entities=entities or None, **options
+                )
     with suppress(RPCError, OSError):
         await command.delete()
 
@@ -123,8 +131,9 @@ async def send_recap(
         await command.edit(f"Откройте личную переписку с человеком и напишите {action}")
         return
     now = datetime.now(LOCAL)
+    detailed = bool(args) and args[-1].casefold() == "подробно"
     try:
-        period = Period.parse(args, now.date())
+        period = Period.parse(args[:-1] if detailed else args, now.date())
     except ValueError:
         await command.edit(
             f"Проверьте период. Примеры: {action} {now.year - 1}, {action} 180д, "
@@ -148,7 +157,9 @@ async def send_recap(
             name(client.me.first_name, "Автор"),
             name(chat.first_name, "Собеседник"),
         )
-        builder = build_trends if trends else build_report
+        builder = build_compact
+        if detailed:
+            builder = build_trends if trends else build_report
         report = await asyncio.to_thread(builder, data, names)
         await deliver(client, command, report)
     except FloodWait as error:

@@ -8,7 +8,15 @@ import emoji
 
 from .metrics import Recap
 from .period import DAY
-from .report import Report, Section, date_span, distinguish, duration, number
+from .report import (
+    SHORT_MONTHS,
+    Report,
+    Section,
+    date_span,
+    distinguish,
+    duration,
+    number,
+)
 from .timeline import MILESTONES, Bucket, Timeline
 
 
@@ -26,15 +34,13 @@ def latency(seconds: float | None) -> str:
     return duration(round(seconds))
 
 
-def popular(icons: Counter[str], limit: int = 3) -> str:
+def popular(icons: Counter[str], limit: int = 3, *, show_counts: bool = True) -> str:
     # Restore emoji presentation selectors after merging Unicode variants.
-    return (
-        " ".join(
-            f"{emoji.emojize(emoji.demojize(icon))}×{number(hits)}"
-            for icon, hits in icons.most_common(limit)
-        )
-        or "нет"
-    )
+    return (" " if show_counts else "").join(
+        emoji.emojize(emoji.demojize(icon))
+        + (f"×{number(hits)}" if show_counts else "")
+        for icon, hits in icons.most_common(limit)
+    ) or "нет"
 
 
 def together(pair: tuple[Bucket, Bucket]) -> Bucket:
@@ -50,20 +56,7 @@ def monthly(timeline: Timeline, start: date, end: date, names: tuple[str, str]):
     ):
         signals, authors, icons, time = [], [], [], []
         for month, pair in items:
-            label = (
-                "Янв",
-                "Фев",
-                "Мар",
-                "Апр",
-                "Май",
-                "Июн",
-                "Июл",
-                "Авг",
-                "Сен",
-                "Окт",
-                "Ноя",
-                "Дек",
-            )[month.month - 1]
+            label = SHORT_MONTHS[month.month - 1]
             both = together(pair)
             c = both.counts
             total = both.total

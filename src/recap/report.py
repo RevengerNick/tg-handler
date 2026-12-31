@@ -1,11 +1,12 @@
 """The same facts drive both the native Telegram blocks and plain-text fallback."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
-from pyrogram import raw
-from pyrogram.types import InputRichMessage
+import emoji
+from pyrogram import enums, raw
+from pyrogram.types import InputRichMessage, MessageEntity
 
 from .metrics import Recap
 
@@ -37,6 +38,7 @@ MONTH_NAMES = [
     "Ноябрь",
     "Декабрь",
 ]
+SHORT_MONTHS = tuple(name[:3] for name in MONTH_NAMES)
 
 
 def number(n: int) -> str:
@@ -87,11 +89,28 @@ def duration(seconds: int) -> str:
 
 @dataclass(frozen=True)
 class Section:
-    heading: str
+    heading: str = ""
     fact: str = ""
     aside: str = ""
     rows: tuple[tuple[str, ...], ...] = ()
     columns: tuple[str, ...] = ()
+
+    def fixed_width(self) -> str:
+        """Keep the fallback legible without interpreting names as markup."""
+        rows = (self.columns, *self.rows)
+        widths = [
+            [len(emoji.replace_emoji(value, replace="xx")) for value in row]
+            for row in rows
+        ]
+        maxima = [max(col) for col in zip(*widths, strict=True)]
+        lines = []
+        for row, sizes in zip(rows, widths, strict=True):
+            cells = []
+            for i, value in enumerate(row):
+                pad = " " * (maxima[i] - sizes[i])
+                cells.append(pad + value if i else value + pad)
+            lines.append("  ".join(cells))
+        return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -99,50 +118,84 @@ class Report:
     title: str
     names: tuple[str, str]
     sections: tuple[Section, ...]
+    subtitle: str = ""
+
+    @property
+    def byline(self) -> str:
+        return self.subtitle or " + ".join(self.names)
 
     def pages(self, limit: int):
         """Keep tables intact. Telegram counts each table row as a nested block."""
         page = []
         blocks = 2  # Heading and author paragraph
         for section in self.sections:
-            extra = 1 + bool(section.fact) + bool(section.aside)
+            extra = bool(section.heading) + bool(section.fact) + bool(section.aside)
             if section.rows:
                 extra += 2 + len(section.rows)  # Table, header and data rows
-            candidate = Report(self.title, self.names, (*page, section))
+            candidate = replace(self, sections=(*page, section))
             if page and (
                 blocks + extra > 500
                 or len(candidate.plain().encode("utf-16-le")) // 2 > limit
             ):
-                yield Report(self.title, self.names, tuple(page))
+                yield replace(self, sections=tuple(page))
                 page = []
                 blocks = 2
             page.append(section)
             blocks += extra
         if page:
-            yield Report(self.title, self.names, tuple(page))
+            yield replace(self, sections=tuple(page))
 
     def plain(self) -> str:
-        lines = [self.title, " + ".join(self.names)]
+        return self.fallback()[0]
+
+    def fallback(self) -> tuple[str, list[MessageEntity]]:
+        lines = [self.title, self.byline]
+        entities = []
+
+        def units(value: str) -> int:
+            return len(value.encode("utf-16-le")) // 2
+
+        if self.subtitle:
+            entities.append(
+                MessageEntity(
+                    type=enums.MessageEntityType.BOLD,
+                    offset=0,
+                    length=units(self.title),
+                )
+            )
         for section in self.sections:
-            lines.extend(("", section.heading))
+            lines.append("")
+            if section.heading:
+                lines.append(section.heading)
             if section.fact:
                 lines.append(section.fact)
-            if section.rows:
+            if section.rows and self.subtitle:
+                table = section.fixed_width()
+                entities.append(
+                    MessageEntity(
+                        type=enums.MessageEntityType.PRE,
+                        offset=units("\n".join(lines)) + 1,
+                        length=units(table),
+                    )
+                )
+                lines.append(table)
+            elif section.rows:
                 lines.append(" / ".join(section.columns or ("Показатель", *self.names)))
                 lines.extend(" / ".join(row) for row in section.rows)
             if section.aside:
                 lines.append(section.aside)
-        return "\n".join(lines)
+        return "\n".join(lines), entities
 
     def rich(self) -> InputRichMessage:
         t = raw.types
         plain = t.TextPlain
         blocks = [
             t.PageBlockHeading1(text=plain(text=self.title)),
-            t.PageBlockParagraph(text=plain(text=" + ".join(self.names))),
+            t.PageBlockParagraph(text=plain(text=self.byline)),
         ]
         for section in self.sections:
-            blocks.append(t.PageBlockHeading2(text=plain(text=section.heading)))
+            if section.heading:
+                blocks.append(t.PageBlockHeading2(text=plain(text=section.heading)))
             if section.fact:
                 blocks.append(t.PageBlockParagraph(text=plain(text=section.fact)))
             if section.rows:
@@ -153,9 +206,11 @@ class Report:
                         t.PageTableRow(
                             cells=[
                                 t.PageTableCell(
-                                    text=plain(text=value), header=index == 0
+                                    text=plain(text=value),
+                                    header=index == 0,
+                                    align_right=i > 0,
                                 )
-                                for value in row
+                                for i, value in enumerate(row)
                             ]
                         )
                     )
