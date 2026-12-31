@@ -3,6 +3,7 @@ import asyncio
 from pyrogram import Client, filters
 from src.services import edit_or_reply, get_currency, olx_parser, analyze_chat_history
 from src.access_filters import AccessFilter
+from src.recap.telegram import send_recap
 from src.services.files import remove_generated_file
 
 
@@ -74,6 +75,11 @@ async def cur_handler(client, message):
         await edit_or_reply(message, f"Err: {e}")
 
 
+@Client.on_message(filters.me & filters.text & filters.command(["итоги", "wrapped"], prefixes="."))
+async def recap_handler(client, message):
+    await send_recap(client, message, message.text.split()[1:])
+
+
 @Client.on_message(filters.command(["stat", "стат", "анализ"], prefixes=".") & AccessFilter)
 async def stats_handler(client, message):
     args = message.text.split()
@@ -81,6 +87,8 @@ async def stats_handler(client, message):
 
     if len(args) > 1:
         param = args[1].lower()
+        if param in {"мем", "итоги", "meme", "wrapped"}:
+            return await send_recap(client, message, args[2:])
         if "год" in param or "year" in param:
             days = 365
         elif "недел" in param or "week" in param:
