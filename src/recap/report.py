@@ -101,14 +101,23 @@ class Report:
     sections: tuple[Section, ...]
 
     def pages(self, limit: int):
-        """Keep whole tables together, including in Telegram's shorter plain mode."""
+        """Keep tables intact. Telegram counts each table row as a nested block."""
         page = []
+        blocks = 2  # Heading and author paragraph
         for section in self.sections:
+            extra = 1 + bool(section.fact) + bool(section.aside)
+            if section.rows:
+                extra += 2 + len(section.rows)  # Table, header and data rows
             candidate = Report(self.title, self.names, (*page, section))
-            if page and len(candidate.plain().encode("utf-16-le")) // 2 > limit:
+            if page and (
+                blocks + extra > 500
+                or len(candidate.plain().encode("utf-16-le")) // 2 > limit
+            ):
                 yield Report(self.title, self.names, tuple(page))
                 page = []
+                blocks = 2
             page.append(section)
+            blocks += extra
         if page:
             yield Report(self.title, self.names, tuple(page))
 
@@ -129,16 +138,16 @@ class Report:
         t = raw.types
         plain = t.TextPlain
         blocks = [
-            t.PageBlockTitle(text=plain(text=self.title)),
-            t.PageBlockSubtitle(text=plain(text=" + ".join(self.names))),
+            t.PageBlockHeading1(text=plain(text=self.title)),
+            t.PageBlockParagraph(text=plain(text=" + ".join(self.names))),
         ]
         for section in self.sections:
-            blocks.append(t.PageBlockSubheader(text=plain(text=section.heading)))
+            blocks.append(t.PageBlockHeading2(text=plain(text=section.heading)))
             if section.fact:
                 blocks.append(t.PageBlockParagraph(text=plain(text=section.fact)))
             if section.rows:
                 rows = []
-                headers = section.columns or ("", *self.names)
+                headers = section.columns or ("Показатель", *self.names)
                 for index, row in enumerate((headers, *section.rows)):
                     rows.append(
                         t.PageTableRow(
@@ -151,7 +160,7 @@ class Report:
                         )
                     )
                 blocks.append(
-                    t.PageBlockTable(title=plain(text=""), rows=rows, striped=True)
+                    t.PageBlockTable(title=t.TextEmpty(), rows=rows, striped=True)
                 )
             if section.aside:
                 blocks.append(
@@ -165,6 +174,7 @@ class Report:
 def build_report(data: Recap, names: tuple[str, str]) -> Report:
     names = distinguish(names)
     a, b = data.people
+    left, right = data.totals
     start = data.since or date(data.until.year, 1, 1)
     days = (data.until - start).days + 1
     peak = max(data.daily, key=data.daily.get)
@@ -201,7 +211,10 @@ def build_report(data: Recap, names: tuple[str, str]) -> Report:
                     row("Сообщений", a.messages, b.messages),
                     row("Слов", a.words, b.words),
                     row("Первых за день", first[0], first[1]),
+                    row("Сердца", left.counts["Сердца"], right.counts["Сердца"]),
+                    row("Реакции", left.counts["Реакции"], right.counts["Реакции"]),
                 ),
+                aside="Сердца считаются поштучно в тексте, подписях и реакциях.",
             ),
             Section(
                 "Пики активности",

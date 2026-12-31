@@ -12,6 +12,14 @@ from src.services.local_web import save_to_local_web
 
 logger = logging.getLogger(__name__)
 RICH_MESSAGE_LIMIT = 32_768
+_HEADINGS = {
+    "h1": raw.types.PageBlockHeading1,
+    "h2": raw.types.PageBlockHeading2,
+    "h3": raw.types.PageBlockHeading3,
+    "h4": raw.types.PageBlockHeading4,
+    "h5": raw.types.PageBlockHeading5,
+    "h6": raw.types.PageBlockHeading6,
+}
 
 
 def _inline(node: Tag | NavigableString):
@@ -66,7 +74,7 @@ def _table_block(node: Tag):
         if cells:
             rows.append(raw.types.PageTableRow(cells=cells))
     return raw.types.PageBlockTable(
-        title=raw.types.TextPlain(text=""), rows=rows, bordered=True, striped=True
+        title=raw.types.TextEmpty(), rows=rows, bordered=True, striped=True
     )
 
 
@@ -83,12 +91,8 @@ def markdown_to_rich_blocks(text: str) -> list[Any]:
                 blocks.append(raw.types.PageBlockParagraph(text=_inline(node)))
             continue
         name = node.name.lower()
-        if name == "h1":
-            blocks.append(raw.types.PageBlockTitle(text=_inline(node)))
-        elif name == "h2":
-            blocks.append(raw.types.PageBlockHeader(text=_inline(node)))
-        elif name in {"h3", "h4", "h5", "h6"}:
-            blocks.append(raw.types.PageBlockSubheader(text=_inline(node)))
+        if name in _HEADINGS:
+            blocks.append(_HEADINGS[name](text=_inline(node)))
         elif name == "pre":
             code = node.find("code")
             classes = code.get("class", []) if code else []

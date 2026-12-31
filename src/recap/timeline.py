@@ -32,7 +32,7 @@ PATTERNS = {
     "Ты дома": r"ты дома",
 }
 MARKERS = {key: re.compile(rf"\b(?:{pattern})\b") for key, pattern in PATTERNS.items()}
-HEARTS = set("❤♥💓💕💖💗💘💝💞💟🧡💛💚💙💜🤎🖤🤍🩷🩵🩶") | {"❤‍🔥", "❤‍🩹"}
+HEARTS = set("❤♥❣💓💕💖💗💘💝💞💟🧡💛💚💙💜🤎🖤🤍🩷🩵🩶") | {"❤‍🔥", "❤‍🩹"}
 AFFECTION = {"Скучаю", "Люблю тебя", "Объятия", "Обращения"}
 ECHO = {
     "Привет",
@@ -63,6 +63,11 @@ class Bucket:
     # Four bytes per turn, independent of the size of the actual messages.
     delays: array = field(default_factory=lambda: array("I"))
 
+    def add_reaction(self, icon: str | None) -> None:
+        self.counts["Реакции"] += 1
+        if icon and icon.replace("\ufe0f", "") in HEARTS:
+            self.counts["Сердца"] += 1
+
     def merge(self, other: "Bucket") -> None:
         self.counts.update(other.counts)
         self.emojis.update(other.emojis)
@@ -75,6 +80,27 @@ class Bucket:
     @property
     def response(self) -> float | None:
         return median(self.delays) if self.delays else None
+
+
+def record_icons(pair: tuple[Bucket, Bucket], who: int, text: str, msg) -> set[str]:
+    """Count text by sender and reactions by reactor in a two-person chat."""
+    icons = [item["emoji"].replace("\ufe0f", "") for item in emoji.emoji_list(text)]
+    sender = pair[who]
+    sender.emojis.update(icons)
+    sender.counts["Эмодзи"] += len(icons)
+    sender.counts["Сердца"] += sum(icon in HEARTS for icon in icons)
+
+    data = getattr(msg, "reactions", None)
+    for reaction in getattr(data, "reactions", data) or ():
+        if not reaction or reaction.is_paid or (reaction.count or 0) <= 0:
+            continue
+        # chosen_order=0 is the owner's first reaction. Both can use the same emoji.
+        mine = reaction.chosen_order is not None
+        if mine:
+            pair[0].add_reaction(reaction.emoji)
+        if reaction.count > int(mine):
+            pair[1].add_reaction(reaction.emoji)
+    return set(icons)
 
 
 @dataclass
@@ -95,22 +121,21 @@ class Timeline:
 
     def add(
         self, when: datetime, who: int, text: str, msg, *, care: bool, laugh: bool
-    ) -> None:
+    ) -> bool:
+        """Return whether the message itself contains a heart."""
         day = when.date()
         if day not in self.days:
             self.days[day] = Bucket(), Bucket()
         bucket = self.days[day][who]
         counts = bucket.counts
-        icons = [
-            entry["emoji"].replace("\ufe0f", "") for entry in emoji.emoji_list(text)
-        ]
+        icons = record_icons(self.days[day], who, text, msg)
         flags = {key for key, pattern in MARKERS.items() if pattern.search(text)}
         if re.search(r"\){2,}|\({2,}", text):
             flags.add("Скобки")
-        hearts = sum(icon in HEARTS for icon in icons)
+        hearts = bool(icons & HEARTS)
         if hearts:
             flags.add("С сердцем")
-        if hearts or flags & AFFECTION or set(icons) & {"🥰", "🫶", "🤗", "😘", "😍"}:
+        if hearts or flags & AFFECTION or icons & {"🥰", "🫶", "🤗", "😘", "😍"}:
             flags.add("Нежность")
         if care:
             flags.add("Забота")
@@ -124,21 +149,19 @@ class Timeline:
                 flags.add("После 04:00")
         counts.update(flags)
         counts["Всего"] += 1
-        counts["Эмодзи"] += len(icons)
-        counts["Сердца"] += hearts
         counts["GIF"] += bool(getattr(msg, "animation", None))
-        bucket.emojis.update(icons)
         turn = Turn(
             when,
             who,
             flags,
-            set(icons),
+            icons,
             getattr(msg.sticker, "file_unique_id", None),
             getattr(getattr(msg, "animation", None), "file_unique_id", None),
         )
         if self._next:
             self._pair(turn, self._next)
         self._next = turn
+        return hearts
 
     def _pair(self, before: Turn, after: Turn) -> None:
         # The reply date determines the month, including for a pair across midnight.

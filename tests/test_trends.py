@@ -57,6 +57,79 @@ class TrendsTest(unittest.TestCase):
         )
         self.timeline = self.data.timeline
 
+    def test_hearts_and_reactions_are_grouped_by_reactor_in_both_reports(self):
+        def reaction(icon, count=1, order=None):
+            return raw.types.ReactionCount(
+                reaction=raw.types.ReactionEmoji(emoticon=icon),
+                count=count,
+                chosen_order=order,
+            )
+
+        reactions = types.MessageReactions._parse(
+            None,
+            raw.types.MessageReactions(
+                results=[
+                    reaction("❤️‍🔥", 2, 0),
+                    reaction("❤", order=1),
+                    reaction("😂"),
+                    raw.types.ReactionCount(
+                        reaction=raw.types.ReactionCustomEmoji(document_id=42), count=1
+                    ),
+                    raw.types.ReactionCount(
+                        reaction=raw.types.ReactionPaid(), count=10
+                    ),
+                    reaction("💜", 0),
+                ]
+            ),
+        )
+        for data, build in (
+            (self.data, build_trends),
+            (Recap(self.data.until, self.data.since), build_report),
+        ):
+            with self.subTest(build=build.__name__):
+                data.add(0, self.t + DAY, msg(None, caption="❤️‍🔥❤‍🔥❤️‍🩹❣️💙😂"))
+                data.add(1, self.t, msg("привет", reactions=reactions))
+                report = build(data, ("А", "Б"))
+                rows = report.sections[0].rows
+                self.assertIn(("Сердца", "7", "1"), rows)
+                self.assertIn(("Реакции", "2", "3"), rows)
+                self.assertFalse(any("🔥" in label for label, *_ in rows))
+                self.assertEqual(data.total, 2)
+                self.assertEqual([p.warmth for p in data.people], [1, 0])
+        a, b = self.data.totals
+        self.assertEqual(a.counts["Эмодзи"], 6)
+        self.assertEqual(a.emojis["❤‍🔥"], 2)
+        self.assertEqual(b.counts["Нежность"], 0)
+        self.assertEqual(b.counts["Эмодзи"], 0)
+        december = self.timeline.combine(self.t.date(), self.t.date())
+        self.assertEqual([x.counts["Сердца"] for x in december], [2, 1])
+        sections = {s.heading: s for s in build_trends(self.data, ("А", "Б")).sections}
+        self.assertIn("❤️‍🔥×2", sections["По авторам"].rows[3][1])
+        self.assertEqual(
+            sections["Эмодзи и реакции за 2024 год"].rows[0][:3], ("Дек", "0", "5")
+        )
+        self.assertIn(
+            ("Реакции на 1 000", "2500,00", "н/д"),
+            sections["Две половины периода"].rows,
+        )
+
+    def test_reaction_on_own_message_is_not_assigned_to_peer(self):
+        self.data.add(
+            0,
+            self.t,
+            msg(
+                "текст",
+                reactions=[
+                    types.Reaction(emoji="❤️‍🔥", count=1, chosen_order=0),
+                    types.Reaction(emoji="👍", count=1),
+                ],
+            ),
+        )
+        left, right = self.data.totals
+        self.assertEqual([x.counts["Сердца"] for x in (left, right)], [1, 0])
+        self.assertEqual([x.counts["Реакции"] for x in (left, right)], [1, 1])
+        self.assertEqual(left.counts["С сердцем"], 0)
+
     def test_signals_and_cross_midnight_replies(self):
         self.data.add(
             1, self.t + timedelta(seconds=5), msg("❤️❤️ спасибо ))) люблю тебя")
@@ -220,6 +293,18 @@ class TrendsCommandTest(unittest.IsolatedAsyncioTestCase):
         data.add(0, self.when, msg("я дома"))
         data.add(1, self.when, msg("ты дома?"))
         report = build_trends(data, ("Маша", "Костя"))
+        pages = list(report.pages(30000))
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(
+            tuple(s for page in pages for s in page.sections), report.sections
+        )
+        for page in pages:
+            blocks = page.rich().blocks
+            rows = sum(
+                len(b.rows) for b in blocks if isinstance(b, raw.types.PageBlockTable)
+            )
+            self.assertLessEqual(len(blocks) + rows, 500)
+            self.assertIsInstance(blocks[0], raw.types.PageBlockHeading1)
         self.client.send_rich_message.side_effect = BadRequest()
         await deliver(self.client, self.command, report)
         self.assertGreater(self.client.send_message.await_count, 1)

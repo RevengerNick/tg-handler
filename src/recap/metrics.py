@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from .timeline import Timeline
+from .timeline import HEARTS, Bucket, Timeline, record_icons
 
 WORD = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
 LAUGH = re.compile(
@@ -18,7 +18,7 @@ CARE = re.compile(
     r"\b(?:ты как|как ты|как дела|как самочувствие|ты дома|ты доехал[аи]?|ты поел[аи]?|вс[её] хорошо|держись|я рядом|береги себя|выздоравливай)\b"
 )
 WARM = re.compile(
-    r"\b(?:обнимаю|люблю тебя|я тебя люблю|целую|скучаю|горжусь тобой|спасибо|благодарю)\b|[❤♥💕💖💗🩷🥰🫶🤗]"
+    r"\b(?:обнимаю|люблю тебя|я тебя люблю|целую|скучаю|горжусь тобой|спасибо|благодарю)\b|[🥰🫶🤗]"
 )
 SAD = re.compile(
     r"\b(?:мне грустно|я устал[а]?|тяж[её]лый день|мне плохо|нет сил|хочу плакать)\b|[😢😭💔]"
@@ -93,6 +93,13 @@ class Recap:
     support: int = 0
     _later: Event | None = None
     _run: int = 0
+    _icons: tuple[Bucket, Bucket] = field(default_factory=lambda: (Bucket(), Bucket()))
+
+    @property
+    def totals(self) -> tuple[Bucket, Bucket]:
+        if self.timeline is not None:
+            return self.timeline.combine(self.since or min(self.daily), self.until)
+        return self._icons
 
     @property
     def total(self) -> int:
@@ -134,11 +141,13 @@ class Recap:
         p.laughs += laugh
         p.brief += brief
         p.questions += "?" in text
-        warm = bool(WARM.search(text))
         care = bool(CARE.search(text))
         sad = bool(SAD.search(text))
         if self.timeline is not None:
-            self.timeline.add(when, who, text, message, care=care, laugh=laugh)
+            heart = self.timeline.add(when, who, text, message, care=care, laugh=laugh)
+        else:
+            heart = bool(record_icons(self._icons, who, text, message) & HEARTS)
+        warm = heart or bool(WARM.search(text))
         p.warmth += warm
         p.care += care
         p.sad += sad

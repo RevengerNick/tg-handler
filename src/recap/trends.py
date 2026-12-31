@@ -4,6 +4,8 @@ from collections import Counter
 from datetime import date
 from itertools import groupby
 
+import emoji
+
 from .metrics import Recap
 from .period import DAY
 from .report import Report, Section, date_span, distinguish, duration, number
@@ -25,8 +27,12 @@ def latency(seconds: float | None) -> str:
 
 
 def popular(icons: Counter[str], limit: int = 3) -> str:
+    # Restore emoji presentation selectors after merging Unicode variants.
     return (
-        " ".join(f"{icon}×{number(hits)}" for icon, hits in icons.most_common(limit))
+        " ".join(
+            f"{emoji.emojize(emoji.demojize(icon))}×{number(hits)}"
+            for icon, hits in icons.most_common(limit)
+        )
         or "нет"
     )
 
@@ -82,6 +88,7 @@ def monthly(timeline: Timeline, start: date, end: date, names: tuple[str, str]):
                 (
                     label,
                     number(c["Эмодзи"]),
+                    number(c["Реакции"]),
                     popular(pair[0].emojis, 1),
                     popular(pair[1].emojis, 1),
                 )
@@ -107,10 +114,10 @@ def monthly(timeline: Timeline, start: date, end: date, names: tuple[str, str]):
             columns=("Месяц", *names, "Обращения", "Сердца на 1 000"),
         )
         yield Section(
-            f"Эмодзи за {year} год",
-            "Самый частый эмодзи каждого автора за месяц.",
+            f"Эмодзи и реакции за {year} год",
+            "В столбцах с именами указан самый частый эмодзи в сообщениях за месяц.",
             rows=tuple(icons),
-            columns=("Месяц", "Всего", *names),
+            columns=("Месяц", "Эмодзи", "Реакции", *names),
         )
         yield Section(
             f"Ритм чата за {year} год",
@@ -164,7 +171,7 @@ def comparisons(timeline: Timeline, start: date, end: date):
                 rate(right.counts[key], right.total),
             )
         )
-    for key in ("Сердца", "Эмодзи"):
+    for key in ("Сердца", "Эмодзи", "Реакции"):
         rows.append(
             (
                 key + " на 1 000",
@@ -236,7 +243,7 @@ def build_trends(data: Recap, names: tuple[str, str]) -> Report:
     timeline = data.timeline
     assert timeline is not None
     start, end = data.since or min(data.daily), data.until
-    a, b = timeline.combine(start, end)
+    a, b = data.totals
 
     def by_person(*keys: str):
         return tuple(
@@ -270,6 +277,7 @@ def build_trends(data: Recap, names: tuple[str, str]) -> Report:
                 *by_person(
                     "Эмодзи",
                     "Сердца",
+                    "Реакции",
                     "Нежность",
                     "Забота",
                     "Спасибо",
@@ -281,8 +289,10 @@ def build_trends(data: Recap, names: tuple[str, str]) -> Report:
         ),
         Section(
             "Что вошло в подсчёт",
-            "Нежность: сообщения с сердцами, ласковыми обращениями, «скучаю», «обнимаю» и похожими словами. "
-            "Забота: «ты дома?», «я рядом» и похожие фразы. Сердца считаются поштучно. "
+            "В «Нежность» входят сообщения с сердцами, ласковыми обращениями, «скучаю» и «обнимаю». "
+            "В «Заботу» входят «ты дома?», «я рядом» и похожие фразы. "
+            "Сердца считаются поштучно в тексте, подписях и реакциях. "
+            "Реакции учитываются у того, кто их поставил, по дате сообщения. "
             "Время ответа считается между соседними сообщениями разных авторов.",
         ),
         *comparisons(timeline, start, end),

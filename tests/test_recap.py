@@ -73,12 +73,28 @@ class MetricsTest(unittest.TestCase):
         self.assertNotEqual(*report.names)
         rich = report.rich()
         self.assertEqual(
-            sum(isinstance(b, raw.types.PageBlockSubheader) for b in rich.blocks), 10
+            sum(isinstance(b, raw.types.PageBlockHeading2) for b in rich.blocks), 10
         )
         self.assertEqual(
             sum(isinstance(b, raw.types.PageBlockTable) for b in rich.blocks), 3
         )
         self.assertNotIn("конфиденциально".encode(), rich.write().write())
+        self.assertIsInstance(rich.blocks[0], raw.types.PageBlockHeading1)
+        self.assertIsInstance(rich.blocks[1], raw.types.PageBlockParagraph)
+        self.assertTrue(
+            all(
+                isinstance(
+                    block,
+                    (
+                        raw.types.PageBlockHeading1,
+                        raw.types.PageBlockHeading2,
+                        raw.types.PageBlockParagraph,
+                        raw.types.PageBlockTable,
+                    ),
+                )
+                for block in rich.blocks
+            )
+        )
         plain = report.plain()
         self.assertIn("1 мин 1 с", plain)
         self.assertIn("из 366", plain)

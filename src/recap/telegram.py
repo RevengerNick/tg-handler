@@ -93,7 +93,11 @@ async def deliver(client: Client, command: types.Message, report: Report) -> Non
         try:
             await client.send_rich_message(command.chat.id, page.rich())
         except (BadRequest, Forbidden, NotAcceptable) as error:
-            logger.info("Using plain recap after %s", type(error).__name__)
+            code = re.fullmatch(r"\[\d{3} ([A-Z0-9_]{1,80})\]", str(error.value))
+            logger.warning(
+                "RichMessage rejected, using plain recap: %s",
+                code[1] if code else type(error).__name__,
+            )
             parts = list(page.pages(4000))
             options = {
                 "parse_mode": enums.ParseMode.DISABLED,
